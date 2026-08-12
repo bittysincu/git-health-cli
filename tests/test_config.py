@@ -24,6 +24,18 @@ class TestConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             Config("https://gitlab.com/some/repo")
 
+    def test_dot_in_repo_name(self):
+        # Repo names may contain dots (Bumble QA-2).
+        c = Config("https://github.com/owner/my.repo")
+        self.assertTrue(c.is_remote)
+        self.assertEqual(c.owner, "owner")
+        self.assertEqual(c.repo_name, "my.repo")
+
+    def test_trailing_path_stripped(self):
+        # Extra path segments / .git suffix shouldn't leak into repo_name.
+        c = Config("https://github.com/owner/myrepo.git")
+        self.assertEqual(c.repo_name, "myrepo")
+
     def test_token_from_env(self):
         os.environ["GITHUB_TOKEN"] = "env_secret"
         c = Config("https://github.com/owner/repo")

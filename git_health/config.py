@@ -71,7 +71,7 @@ class Config:
 
     def _parse_github_url(self):
         # Match standard https://github.com/owner/repo or git@github.com:owner/repo
-        match = re.search(r"github\.com[:/]([^/]+)/([^/.]+)", self.repo_input)
+        match = re.search(r"github\.com[:/]([^/]+)/([^/]+)", self.repo_input)
         if match:
             self.owner = match.group(1)
             self.repo_name = match.group(2).replace(".git", "")

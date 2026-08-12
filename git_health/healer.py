@@ -93,8 +93,22 @@ line-length = 88
         for fixer in ["ruff", "black"]:
             try:
                 # Pass command as a list to subprocess (no shell) for security.
-                proc = subprocess.run([fixer, "--fix", "."], capture_output=True, text=True, cwd=self.local_path, timeout=30)
-                if proc.returncode == 0 and "reformatted" in proc.stdout.lower():
+                if fixer == "black":
+                    cmd = [fixer, "."]  # black formats in place; no --fix flag exists
+                else:
+                    cmd = [fixer, "--fix", "."]
+                proc = subprocess.run(cmd, capture_output=True, text=True, cwd=root, timeout=30)
+                if proc.returncode != 0:
+                    continue
+                out = (proc.stdout + proc.stderr).lower()
+                # Per-fixer success detection (Bumble QA-2 fold-in):
+                # - black prints "reformatted" on real changes
+                # - ruff prints "fixed" but also "0 errors" when clean -> exclude
+                if fixer == "black":
+                    changed = "reformatted" in out
+                else:
+                    changed = "fixed" in out and "0 errors" not in out
+                if changed:
                     fixed.append(fixer)
             except Exception:
                 # Fixers not installed or failed; continue silently.

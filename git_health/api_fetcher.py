@@ -84,7 +84,7 @@ class GitHubFetcher:
             remaining = e.headers.get("X-RateLimit-Remaining")
             retry_after = e.headers.get("Retry-After")
             reset = e.headers.get("X-RateLimit-Reset")
-            if remaining is not None and int(remaining) == 0:
+            if remaining is not None and remaining.isdigit() and int(remaining) == 0:
                 msg = "GitHub API rate limit exceeded."
                 if retry_after is not None:
                     msg += f" Retry after {retry_after}s."
@@ -109,7 +109,7 @@ class GitHubFetcher:
         try:
             remaining = response.headers.get("X-RateLimit-Remaining")
             reset_time = response.headers.get("X-RateLimit-Reset")
-            if remaining is not None and int(remaining) < 5:
+            if remaining is not None and remaining.isdigit() and int(remaining) < 5:
                 print(
                     f"\n[WARNING] GitHub API rate limit is nearly exhausted! "
                     f"Remaining: {remaining}. Resets at: {reset_time}"
