@@ -1,90 +1,107 @@
 import argparse
+import sys
 from pathlib import Path
 from git_health.config import Config
 from git_health.api_fetcher import GitHubFetcher
 from git_health.analyzer import RepoAnalyzer
 from git_health.healer import Healer
 
-def calculate_maintenance_score(report: dict) -> float:
-    """Calculates a maintenance score (0-100) based on analysis report."""
-    score = 0
 
+def calculate_maintenance_score(report: dict) -> float:
+    """Calculates a maintenance score (0-100).
+
+    Each category is normalized to a true weight so the sum cannot exceed 100
+    from category over-budgeting (F-3). Categories: README 25, Lint 25, Commits
+    25, Issues 25.
+    """
     # README Quality (25%)
     readme = report["readme"]
-    if readme["exists"]:
-        score += 5
-        score += len(readme["sections"]) * 5 # 5 for each: Install, Usage, Contrib, License
-        if readme["length_score"]:
-            score += 5
+    readme_score = 0.0
+    if readme.get("exists"):
+        readme_score += 1
+        # 4 sections max: up to 2 more points
+        readme_score += min(len(readme.get("sections", [])), 4) / 4 * 2
+        if readme.get("length_score"):
+            readme_score += 2
+    readme_score = readme_score / 5 * 25  # 0..5 -> 0..25
 
     # Lint (25%)
-    if report["lint"]["configs_found"]:
-        score += 25
+    lint_score = 25.0 if report["lint"].get("configs_found") else 0.0
 
     # Commit Quality (25%)
     git_rep = report["git"]
-    if git_rep["commits_checked"] > 0 and git_rep["valid_cc_commits"] > 0:
+    commit_score = 0.0
+    if git_rep.get("commits_checked", 0) > 0 and git_rep.get("valid_cc_commits", 0) > 0:
         ratio = git_rep["valid_cc_commits"] / git_rep["commits_checked"]
-        score += 25 * ratio
+        commit_score = 25 * ratio
 
     # Issue Health (25%)
+    issue_score = 0.0
     gh_data = report.get("github_data")
     if gh_data and not gh_data.get("error"):
-        total = gh_data["total_count"]
+        total = gh_data.get("total_count", 0)
         if total > 0:
-            # Inverse ratio of open PRs; more PRs usually mean active dev.
-            # Give 15 base for activity, +10 for healthy issue ratio.
-            score += 15
-            # FIX QA-2: Defensive guard for division to avoid ZeroDivisionError.
-            issues = gh_data["open_issues"]
-            total_issues = gh_data["total_count"]
-            if total_issues > 0:
-                if issues / total_issues < 0.5:
-                    score += 10
+            # Active development (PRs) + healthy open/closed ratio.
+            issue_score += 15
+            open_issues = gh_data.get("open_issues", 0)
+            if open_issues / total < 0.5:
+                issue_score += 10
         elif total == 0:
-             # No issues is a good sign for a new project
-             score += 25
+            # No issues is a good sign for a new project.
+            issue_score += 25
 
-    return round(min(score, 100), 2)
+    return round(min(readme_score + lint_score + commit_score + issue_score, 100), 2)
 
 
-def generate_markdown_report(repo_name: str, report: dict, score: float, actions: list) -> str:
+def generate_markdown_report(repo_name: str, report: dict, score: float, actions: list, config) -> str:
     """Generates a Markdown formatted health report."""
     lines = []
     lines.append(f"# 📊 Repository Health Report: `{repo_name}`\n")
     lines.append(f"**Maintenance Score:** `{score}/100`\n---\n")
-    
+
     lines.append("### 1. Commit Health\n")
     git_rep = report["git"]
-    commits_checked = git_rep.get("commits_checked", 0)
-    valid_cc = git_rep.get("valid_cc_commits", 0)
-    lines.append(f"- Checked Commits: {commits_checked}")
-    lines.append(f"- Follows Conventional Commits: {valid_cc} ({round((valid_cc/commits_checked)*100, 1) if commits_checked else 0}%)")
-    if git_rep.get("error"):
-        lines.append(f"  - Error: `{git_rep['error']}`")
+    if git_rep.get("skipped"):
+        lines.append("- *(Skipped: no local checkout available for analysis.)*")
+    else:
+        commits_checked = git_rep.get("commits_checked", 0)
+        valid_cc = git_rep.get("valid_cc_commits", 0)
+        lines.append(f"- Checked Commits: {commits_checked}")
+        lines.append(f"- Follows Conventional Commits: {valid_cc} ({round((valid_cc/commits_checked)*100, 1) if commits_checked else 0}%)")
+        if git_rep.get("error"):
+            lines.append(f"  - Error: `{git_rep['error']}`")
     lines.append("\n---\n")
-    
+
     lines.append("### 2. README & Documentation Quality\n")
     readme = report["readme"]
-    lines.append(f"- README.md Exists: {'✅' if readme['exists'] else '❌'}")
-    if readme['exists']:
-        lines.append(f"- Content Depth: {'✅' if readme['length_score'] else '❌'}")
-        lines.append(f"- Required Sections Found: {', '.join(readme['sections']) if readme['sections'] else 'None'}")
+    if readme.get("skipped"):
+        lines.append("- *(Skipped: no local checkout available for analysis.)*")
+    else:
+        lines.append(f"- README.md Exists: {'✅' if readme['exists'] else '❌'}")
+        if readme['exists']:
+            lines.append(f"- Content Depth: {'✅' if readme['length_score'] else '❌'}")
+            lines.append(f"- Required Sections Found: {', '.join(readme['sections']) if readme['sections'] else 'None'}")
     lines.append("\n---\n")
-    
+
     lines.append("### 3. Project Structure & Configuration\n")
     lint = report["lint"]
-    configs = lint.get("configs_found", [])
-    lines.append(f"- Linter/Formatters Found: {', '.join(configs) if configs else 'No common configs detected'}")
+    if lint.get("skipped"):
+        lines.append("- *(Skipped: no local checkout available for analysis.)*")
+    else:
+        configs = lint.get("configs_found", [])
+        lines.append(f"- Linter/Formatters Found: {', '.join(configs) if configs else 'No common configs detected'}")
     lines.append("\n---\n")
-    
+
     lines.append("### 4. GitHub Issues & Pull Requests\n")
     gh_data = report.get("github_data")
     if gh_data:
-        lines.append(f"- Open Issues: {gh_data.get('open_issues', 'N/A')}")
-        lines.append(f"- Open Pull Requests: {gh_data.get('open_prs', 'N/A')}")
         if gh_data.get("error"):
-            lines.append(f"  - Error: `{gh_data['error']}`")
+            lines.append(f"- Error: `{gh_data['error']}`")
+            lines.append("- *(GitHub data unavailable; no issue/PR counts shown.)*")
+        else:
+            lines.append(f"- Open Issues: {gh_data.get('open_issues', 'N/A')}")
+            lines.append(f"- Open Pull Requests: {gh_data.get('open_prs', 'N/A')}")
+            lines.append(f"- Total Open (issues+PRs): {gh_data.get('total_count', 'N/A')}")
     else:
         lines.append("- *(Local repository analyzed; GitHub data not available.)*")
     lines.append("\n---\n")
@@ -95,10 +112,10 @@ def generate_markdown_report(repo_name: str, report: dict, score: float, actions
         for action in actions:
             lines.append(f"- ✅ {action}")
     else:
-        lines.append("- No automatic healing was necessary or requested.")
+        lines.append("- No automatic healing was necessary, requested, or permitted.")
     lines.append("\n---\n")
     lines.append("*Report generated by Self-Healing Git Health Analyzer CLI.*")
-    
+
     return "\n".join(lines)
 
 
@@ -106,36 +123,48 @@ def main():
     parser = argparse.ArgumentParser(description="Self-Healing GitHub Repository Health Analyzer CLI")
     parser.add_argument("repo", help="GitHub repository URL or local path")
     parser.add_argument("--token", "-t", default=None, help="GitHub Personal Access Token (or set GITHUB_TOKEN env var)")
-    parser.add_argument("--heal", action="store_true", help="Enable self-healing mode")
+    parser.add_argument("--heal", action="store_true", help="Enable self-healing mode (local repos only)")
     parser.add_argument("--output", "-o", default=None, help="Output markdown report file path")
-    
+
     args = parser.parse_args()
-    
+
+    # FIX (Honey QA): force UTF-8 on stdout so the emoji-rich report does not
+    # crash on Windows (cp1252) at the print() step. Linux/macOS are unaffected.
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+
     try:
         config = Config(args.repo, token=args.token)
     except ValueError as e:
         print(f"[ERROR] Invalid repository input: {e}")
         return 1
 
-    fetcher = GitHubFetcher(config)
-    analyzer = RepoAnalyzer(config, fetcher)
-    report = analyzer.analyze()
+    try:
+        fetcher = GitHubFetcher(config)
+        analyzer = RepoAnalyzer(config, fetcher)
+        report = analyzer.analyze()
 
-    score = calculate_maintenance_score(report)
-    
-    actions = []
-    if args.heal:
-        healer = Healer(config)
-        actions = healer.heal(report)
+        score = calculate_maintenance_score(report)
 
-    report_text = generate_markdown_report(config.repo_input, report, score, actions)
-    
-    print(report_text)
-    
-    if args.output:
-        out_path = Path(args.output)
-        out_path.write_text(report_text)
-        print(f"\n✅ Report saved to: {out_path}")
+        actions = []
+        if args.heal:
+            healer = Healer(config)
+            actions = healer.heal(report)
+
+        report_text = generate_markdown_report(config.repo_input, report, score, actions, config)
+        print(report_text)
+
+        if args.output:
+            out_path = Path(args.output)
+            out_path.write_text(report_text, encoding='utf-8')
+            print(f"\n✅ Report saved to: {out_path}")
+    finally:
+        config.cleanup()
+
+    return 0
+
 
 if __name__ == "__main__":
     main()
